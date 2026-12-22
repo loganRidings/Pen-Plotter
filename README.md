@@ -4,27 +4,31 @@ Convert images to G-code for drawing with a pen attached to a Bambu Lab A1 3D pr
 
 ## Overview
 
-This project provides tools to transform images into toolpaths for a pen plotter setup on a Bambu Lab A1. The workflow consists of two main steps:
+This project converts images into cross-hatched line segments and then writes pen-plotter G-code for a Bambu Lab A1. The preferred workflow uses two scripts and does not require an intermediate raster image or contour tracing:
 
-1. **Cross-Hatch Converter** - Convert photos/complex images into line-based representations
-2. **Image to G-Code** - Convert line drawings to printer-compatible G-code
+1. **`cross_hatch.py`** - Convert an image to grayscale, sample it into cells, and generate hatch segments.
+2. **`cross_hatch_to_gcode.py`** - Read those segments and write pen-up/pen-down G-code directly.
 
 ## Project Structure
 
 ```
-├── cross_hatch_converter.py    # Convert images to cross-hatched line art
-├── image_to_gcode.py           # Convert line drawings to G-code
-└── README.md                   # This file
+├── cross_hatch.py              # Image sampling and cross-hatch segment generation
+├── cross_hatch_to_gcode.py     # Segment-to-G-code conversion
+├── calibrate_line_spacing.py   # Optional pen-spacing calibration
+└── README.md
 ```
+
+`cross_hatch_converter.py` and `image_to_gcode.py` are separate raster/contour tools; they are not needed for this workflow.
 
 ## Installation
 
 ### Requirements
 
-- Python 3.7+
+- Python 3.14 (the version targeted by `Pipfile`)
 - OpenCV (cv2)
 - Pillow (PIL)
 - NumPy
+- Matplotlib (for previews)
 
 ### Setup
 
@@ -32,90 +36,66 @@ This project provides tools to transform images into toolpaths for a pen plotter
 2. Install dependencies:
 
 ```bash
-pip install opencv-python pillow numpy
+pip install opencv-python pillow numpy matplotlib
 ```
+
+If you use Pipenv, run `pipenv install` and prefix the commands below with `pipenv run`.
 
 ## Usage
 
-### Step 1: Prepare Your Image with Cross-Hatch Converter
+### Step 1: Generate cross-hatch segments
 
-Convert a photo or complex image into a line-based representation:
-
-```bash
-python cross_hatch_converter.py image.jpg
-```
-
-This generates `image_crosshatch.png` with black lines on a white background.
-
-#### Cross-Hatch Options
+Preview `subject.png` when run directly, or pass another image:
 
 ```bash
-python cross_hatch_converter.py image.jpg \
-  -o output.png \           # Output filename
-  -c 3 \                    # Cell size (smaller = more detail)
-  -l 6 \                    # Intensity levels (higher = more variation)
-  -m edge                   # Method: "crosshatch" or "edge"
+python cross_hatch.py
+python cross_hatch.py photo.png --plot
 ```
 
-**Parameters:**
-- `-c, --cell-size`: Cell size in pixels (default: 5) - smaller values create finer detail
-- `-l, --levels`: Hatching intensity levels (default: 4) - more levels = more shading gradations
-- `-m, --method`: Choose between "crosshatch" or "edge" detection (default: crosshatch)
-- `-b, --blur`: Blur kernel for edge detection (default: 5) - only used with `-m edge`
-
-**Methods:**
-- **crosshatch**: Creates directional hatching (diagonal, horizontal, vertical) - good for artistic effect
-- **edge**: Uses Canny edge detection - good for outlines and line drawings
-
-### Step 2: Convert to G-Code
-
-Convert your line drawing to G-code for the pen plotter:
+Export hatch segments as CSV and optionally show or save a preview:
 
 ```bash
-python image_to_gcode.py image_crosshatch.png
+python cross_hatch.py photo.png --cell-size 4 --levels 4 --angle1 45 --angle2 135 \
+  --output drawing.csv --plot
+python cross_hatch.py photo.png --output drawing.csv --plot-output preview.png
 ```
 
-This generates `image_crosshatch.gcode` ready for printing.
+The CSV contains one `x1,y1,x2,y2` row per continuous segment, without a header. Coordinates are in source-image pixels. With no output, the script shows a preview by default; with an output, it runs without opening a window unless `--plot` is passed. `--no-plot` suppresses the preview and writes CSV to stdout if no `--output` is given. Use `--output -` explicitly for stdout, or `--plot-output preview.png` to save a preview without opening a window. `--input` (or `-i`) is an alternative to the positional image path.
 
-#### G-Code Options
+Parameters to adjust:
+
+- `--cell-size 4` (or `-c`): Size of the shading cells in pixels; smaller values retain finer detail, while larger values produce coarser hatching.
+- `--levels 4` (or `-l`, `--intensity-levels`): Number of non-white shading levels; `0` is white/no hatch. The darkest observed level determines the densest pattern.
+- `--angle1 45`, `--angle2 135`: The two hatch directions in degrees. The second direction is used for darker levels.
+- PNG pixels with alpha below `127` become full white; pixels at `127` or above retain their grayscale value. Images without alpha are converted normally.
+
+### Step 2: Convert segments to G-code
 
 ```bash
-python image_to_gcode.py image.png \
-  -o drawing.gcode \        # Output filename
-  -s 50 \                   # Movement speed (mm/min)
-  -pc servo \               # Pen control mode
-  -t 127 \                  # Threshold for black detection
-  -a 50 \                   # Minimum contour area (pixels)
-  -w 256 \                  # Bed width (mm)
-  -d 256                    # Bed depth (mm)
+python cross_hatch_to_gcode.py --input drawing.csv --center --output drawing.gcode
 ```
 
-**Parameters:**
-- `-s, --speed`: Pen movement speed in mm/min (default: 50) - lower = more precise, slower
-- `-pc, --pen-control`: Pen control method (default: servo)
-  - `servo`: Z-axis servo control (Z0=down, Z10=up)
-  - `m106`: Solenoid via M106 fan command
-  - `custom`: Custom M280 servo commands
-- `-t, --threshold`: Binary threshold for black detection (0-255, default: 127) - lower = detect lighter lines
-- `-a, --min-area`: Minimum contour size in pixels (default: 50) - filters out small noise
-- `-w, --bed-width`: Bed width in mm (default: 256 for A1)
-- `-d, --bed-depth`: Bed depth in mm (default: 256 for A1)
-- `-p, --preview`: Save contour preview image for verification
+`--input` (or `-i`) reads the CSV from Step 1; it also accepts JSON segment arrays or `-` for standard input. The default output, if `--output` is omitted, is `cross_hatch.gcode`. The converter automatically fits the drawing within the bed, preserving its proportions, and prints an estimated time in the command line. It does not open a preview; use `cross_hatch.py --plot` from Step 1 to inspect the drawing first.
 
-## Complete Workflow Example
+#### G-code options
 
 ```bash
-# 1. Convert photo to cross-hatched line art
-python cross_hatch_converter.py photo.jpg -c 4 -l 5 -o drawing_art.png
-
-# 2. Preview the detected contours before converting
-python image_to_gcode.py drawing_art.png -p contours_preview.png
-
-# 3. Generate G-code with optimized settings
-python image_to_gcode.py drawing_art.png -o final_drawing.gcode -s 60 -pc servo
-
-# 4. Load final_drawing.gcode in Bambu Studio and print
+python cross_hatch_to_gcode.py --input drawing.csv --scale 0.5 --center \
+  --pen-up 4 --pen-down 1 --draw-feed 1800 --output drawing.gcode
 ```
+
+| Option | Meaning |
+| --- | --- |
+| `--scale`, or positional scale | Multiplier of the automatic uniform bed fit; default `1` fills the limiting axis. Use `0.5` for half the fitted size; values above `1` may exceed the bed and are rejected. |
+| `--center` | Centers the scaled drawing within the bed before offsets are applied. |
+| `--offset-x`, `--offset-y` | Add offsets in mm after scaling/centering; both default to `0`. |
+| `--bed-width`, `--bed-height` | Available bed size in mm; defaults are `256` by `256`. Out-of-bounds endpoints are rejected. |
+| `--pen-up`, `--pen-down` | Z travel/drawing heights in mm; defaults are `4` and `1`. Calibrate these for your mount. |
+| `--travel-feed`, `--draw-feed`, `--z-feed` | XY travel, XY drawing and Z move rates in mm/min; defaults are `6000`, `1800` and `600`. |
+| `--no-home` | Omits `G28` when a separate printer start template already homes the axes. |
+| `--output -` | Writes G-code to standard output instead of a file. |
+
+The converter translates the drawing's minimum X and Y to the bed origin unless `--center` is used; it does not flip Y. If the drawing should be mirrored vertically relative to the source image, transform the segment Y coordinates before exporting. The generated file uses absolute XYZ moves in millimetres and lifts the pen between segments; it does not include extrusion or heating commands. The time estimate includes XY travel/drawing and Z pen moves, assuming a starting position of `(0, 0, 0)`; it excludes homing, acceleration and printer overhead. With `--output -`, G-code stays on stdout and the estimate is printed to stderr. Review the file in Bambu Studio and verify clearance and pen contact before running it on the printer.
 
 ## Hardware Setup
 
@@ -128,138 +108,99 @@ Mount a pen to your A1's toolhead. Common options:
 
 ### Pen Control Methods
 
-**Servo Control (Recommended)**
-- Uses Z-axis movement to lift/lower pen
-- Z0 = Pen down
-- Z10 = Pen up
-- Simple mechanical design
-
-**Solenoid Control**
-- Uses M106 fan command to toggle solenoid on/off
-- Requires additional electronics
-- Faster pen control
-
-**Custom M-Commands**
-- Uses M280 P0 servo commands
-- Flexible for any servo setup
-- Requires firmware customization
+`cross_hatch_to_gcode.py` uses Z-axis movement to lift and lower the pen. It emits `G0 Z...` for travel and `G1 Z...` for drawing; configure the actual heights with `--pen-up` and `--pen-down`. The defaults are `4` and `1` mm, respectively, and are not calibrated for any specific mount. The script does not emit solenoid (`M106`) or custom servo (`M280`) commands.
 
 ## Tips & Best Practices
 
 ### Image Preparation
 
-1. **High contrast**: Use images with clear black lines on white background
-2. **Vector format**: SVG/PDF images work best - convert to PNG first if needed
-3. **Resolution**: 1024x1024 or higher recommended for good detail
-4. **Line weight**: Clean, consistent line thickness produces better results
+1. **Contrast**: Use images with clear light and dark areas; very low contrast may produce few hatch lines.
+2. **Format**: PNG and JPG/JPEG are accepted. For a PNG with transparency, alpha below `127` is treated as white.
+3. **Resolution**: Higher-resolution images retain finer detail, but choose a scale that fits the bed.
+4. **Pen width**: Larger `cell_size` values help avoid strokes merging when using a thick pen.
 
 ### Cross-Hatch Conversion
 
-- **Photos**: Use `-m crosshatch` for artistic hatching effect
-- **Line drawings**: Use `-m edge` for clean outlines
-- **Fine detail**: Decrease `-c` cell size (try 2-3)
-- **Large areas**: Increase `-c` cell size to reduce file size
-- **High contrast**: Lower `-t` threshold (try 100-120)
-- **Subtle shading**: Increase `-l` levels (try 6-8)
+- **Fine detail**: Try `--cell-size 3` or `4` for a finer hatch grid.
+- **Large areas**: Increase `--cell-size` for coarser hatching and fewer moves.
+- **Subtle shading**: Increase `--levels` to distinguish more gray tones; keep it low if strokes begin to merge.
+- **Hatch direction**: Change `--angle1` and `--angle2`; `45` and `135` give the default diagonal cross-hatch.
 
 ### G-Code Generation
 
-- **Preview first**: Always use `-p` to verify contours before printing
-- **Smooth lines**: Use lower speed (30-40 mm/min) for precision
-- **Large areas**: Use higher speed (80-100 mm/min) for efficiency
-- **Noise removal**: Increase `-a` min-area if getting unwanted dots
-- **Line quality**: Test speed and pen pressure on scrap paper first
+- **Preview first**: Run `cross_hatch.py photo.png --plot` and inspect the G-code in Bambu Studio.
+- **Fit the bed**: Fitting is automatic; use `--scale 0.5` for a smaller drawing or `--center` to center it. The script rejects endpoints outside the configured bed.
+- **Smooth lines**: Lower `--draw-feed` for more controlled strokes, and test on scrap paper.
+- **Pen clearance**: Verify `--pen-up` and `--pen-down` with your mount before running the drawing.
 
 ### Printing Tips
 
 1. Tape your paper down securely to the print bed
 2. Test pen pressure/marker tip before full drawing
 3. Use light pressure to avoid paper damage
-4. Start with moderate speeds (50-60 mm/min)
-5. For detailed work, reduce speed to 30-40 mm/min
-6. Check contour preview to avoid drawing off-bed areas
+4. Start with the default drawing feed and lower it if the lines skip or smear.
+5. Use `--center` and verify that the drawing fits the bed in Bambu Studio.
 
 ## Troubleshooting
 
 ### Too many small marks/noise
-- Increase `-a` (minimum contour area)
-- Increase `-t` (threshold) to only detect darker lines
-- Smooth input image with Gaussian blur first
+- Increase `cell_size` to average more pixels per shading cell.
+- Try fewer `intensity_levels` to simplify the shading.
 
 ### Missing lines or incomplete drawing
-- Lower `-t` (threshold) to detect lighter areas
-- Check image contrast - ensure black lines are truly black
-- Increase `-c` (cell size) in cross-hatch if too fragmented
+- Check image contrast and that `segments` contains data before exporting.
+- For a PNG, remember that alpha below `127` is treated as white.
+- If the preview has lines but the pen does not draw them, calibrate `--pen-down`.
 
 ### File too large / too many commands
-- Increase `-a` (minimum contour area)
-- Increase `-c` (cell size) in cross-hatch
-- Use simpler source image
+- Increase `cell_size` to reduce the number of shading cells.
+- Try fewer `intensity_levels` or a simpler source image.
 
 ### Pen control not working
-- Verify pen control mode matches your hardware setup
-- Check Z-axis movement in Bambu Studio preview
-- Test pen servo with simple G-code: `G0 Z0` (down) / `G0 Z10` (up)
+- Verify that your mount works with Z-axis pen control.
+- Check Z movement in Bambu Studio and test `--pen-up`/`--pen-down` values on scrap paper.
 
 ### Drawing goes off bed
-- Verify bed dimensions with `-w` and `-d` parameters
-- Check image coordinates in preview image
-- Ensure image is centered properly
+- Check `--bed-width` and `--bed-height`; the converter rejects endpoints outside those bounds.
+- Lower `--scale`, or use `--center` and suitable offsets.
 
 ### Lines not connecting smoothly
-- Lower threshold value `-t` to connect nearby segments
-- Use edge detection method `-m edge` for better connectivity
-- Increase `-l` levels in cross-hatch for more detail
+- The hatch generator merges continuous segments where the same global line is present in adjacent cells.
+- Gaps can occur where shading removes a line or when a pen stroke is too light; inspect the preview and calibrate the pen.
 
 ## Output Formats
 
-### Cross-Hatch Converter Output
-- **PNG image**: Black lines on white background
-- Ready for immediate G-code conversion
-- Smaller file sizes than original photos
-
-### Image to G-Code Output
-- **G-code file**: Standard RepRap/Bambu format
-- **Preview PNG**: Visual verification of detected contours
-- Commands include pen up/down with movement instructions
+- **`drawing.csv`**: One `x1,y1,x2,y2` row per hatch segment, written by `save_hatch_segments()`.
+- **`drawing.gcode`**: Standard RepRap/Bambu G-code written by `cross_hatch_to_gcode.py`, with explicit pen-up and pen-down moves.
+- **Preview**: `plot_hatch_segments()` displays the segments; it does not save a PNG.
 
 ## Example G-Code Preview
 
 ```gcode
-; Generated G-code for Bambu Lab A1 Pen Plotter
-; Black & white image to pen plotter conversion
-
-G28 ; Home all axes
-G21 ; Metric units
-G90 ; Absolute positioning
-; Pen control mode: servo
-
-; Contour 1
-G0 Z10 ; Pen up
-G0 F3000 X50.0 Y75.0 ; Move to start
-G0 Z0 ; Pen down
-G1 F3000 X52.1 Y77.3 ; Draw
-G1 F3000 X54.2 Y79.5 ; Draw
-G0 Z10 ; Pen up
-
-G0 X0 Y0 ; Return to origin
-M84 ; Disable motors
-; End of G-code
+; Pen plotter G-code for Bambu A1 - no extrusion or heating
+; scale=0.5; pen up=4 mm; pen down=1 mm
+G90 ; absolute XYZ coordinates
+G21 ; millimetres
+G28 ; home all axes
+G0 Z4 F600 ; pen up
+G0 X50 Y75 F6000
+G1 Z1 F600 ; pen down
+G1 X52 Y77 F1800
+G0 Z4 F600 ; pen up
+M400 ; wait for moves to finish
+; end of pen plot
 ```
 
 ## Performance
 
-- **Conversion speed**: < 1 second for typical images
-- **G-code generation**: < 2 seconds for most drawings
-- **File sizes**: Typically 100KB-5MB depending on complexity
-- **Print time**: 5-30 minutes depending on image size and speed
+- Runtime and file size depend on image dimensions, cell size, shading levels and segment count.
+- Print time depends on drawing size, feed rates, and the number of pen lifts.
 
 ## Limitations
 
-- Best results with line art and clear images
-- Complex photos may require heavy processing
-- Very small details may be lost depending on resolution
-- Contour-based approach works best for distinct shapes
+- Clear contrast and suitable cell size improve shading.
+- Very small details may be lost depending on source resolution and pen width.
+- The hatch generator does not trace image contours or output SVG.
 
 ## Future Enhancements
 
@@ -277,8 +218,8 @@ Feel free to use and modify for your projects.
 ## Support
 
 For issues with:
-- **Image conversion**: Check image contrast and try different thresholds
-- **G-code generation**: Verify preview image looks correct
+- **Image conversion**: Check contrast, alpha and `cell_size`.
+- **G-code generation**: Preview the hatch segments and verify scale and bed bounds.
 - **Printer issues**: Test movements in Bambu Studio before printing
 - **Hardware**: Ensure pen attachment is secure and calibrated
 
