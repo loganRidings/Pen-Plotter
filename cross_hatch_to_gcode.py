@@ -16,6 +16,7 @@ from pathlib import Path
 
 
 DEFAULT_SOURCE = Path(__file__).resolve().with_name("cross_hatch.py")
+DEFAULT_MIN_LINE_LENGTH = 0.2
 FUNCTION_NAMES = (
     "generate_cross_hatch", "generate_cross_hatch_segments", "generate_cross_hatch_lines",
     "generate_crosshatch", "generate_crosshatch_segments", "generate_crosshatch_lines",
@@ -263,14 +264,17 @@ def _movement_settings(pen_up, pen_down, travel_feed, draw_feed, z_feed):
             _positive(draw_feed, "draw feed"), _positive(z_feed, "Z feed"))
 
 
-def _prepare_segments(segments, scale, offset_x, offset_y, center, bed_width, bed_height):
+def _prepare_segments(segments, scale, offset_x, offset_y, center, bed_width, bed_height,
+                      min_line_length):
     scale = _positive(scale, "scale")
     offset_x, offset_y = _number(offset_x), _number(offset_y)
     bed_width = _positive(bed_width, "bed width")
     bed_height = _positive(bed_height, "bed height")
+    min_line_length = _number(min_line_length)
+    if min_line_length < 0:
+        raise ValueError("minimum line length must be non-negative")
     source = [segment for segment in normalize_segments(segments)
               if segment[:2] != segment[2:]]
-    source = optimize_order(source)
     if not source:
         raise ValueError("no non-zero line segments to plot")
 
@@ -289,6 +293,16 @@ def _prepare_segments(segments, scale, offset_x, offset_y, center, bed_width, be
     if center:
         offset_x += (bed_width - width * effective_scale) / 2
         offset_y += (bed_height - height * effective_scale) / 2
+
+    def long_enough(segment):
+        x1, y1, x2, y2 = segment
+        length = math.hypot(x2 - x1, y2 - y1) * effective_scale
+        return length >= min_line_length or math.isclose(length, min_line_length,
+                                                        rel_tol=0, abs_tol=1e-12)
+
+    source = optimize_order(segment for segment in source if long_enough(segment))
+    if not source:
+        raise ValueError(f"no line segments at least {min_line_length:g} mm to plot")
 
     moved = []
     for x1, y1, x2, y2 in source:
@@ -313,11 +327,13 @@ def _prepare_segments(segments, scale, offset_x, offset_y, center, bed_width, be
 def estimate_print_time(segments, scale=1.0, *, pen_up=4.0, pen_down=1.0,
                         travel_feed=6000, draw_feed=1800, z_feed=600,
                         offset_x=0.0, offset_y=0.0, center=False,
-                        bed_width=256.0, bed_height=256.0):
+                        bed_width=256.0, bed_height=256.0,
+                        min_line_length=DEFAULT_MIN_LINE_LENGTH):
     """Estimate seconds from XY and Z moves; assume the starting position is (0, 0, 0)."""
     pen_up, pen_down, travel_feed, draw_feed, z_feed = _movement_settings(
         pen_up, pen_down, travel_feed, draw_feed, z_feed)
-    moved, _ = _prepare_segments(segments, scale, offset_x, offset_y, center, bed_width, bed_height)
+    moved, _ = _prepare_segments(segments, scale, offset_x, offset_y, center, bed_width, bed_height,
+                                  min_line_length)
     seconds = pen_up / z_feed * 60
     previous = (0, 0)
     for x1, y1, x2, y2 in moved:
@@ -359,12 +375,16 @@ def optimize_order(segments):
 def generate_gcode(segments, scale=1.0, *, pen_up=4.0, pen_down=1.0,
                    travel_feed=6000, draw_feed=1800, z_feed=600,
                    offset_x=0.0, offset_y=0.0, center=False,
-                   bed_width=256.0, bed_height=256.0, home=True):
-    """Return G-code text; scale multiplies the uniform fit, then offsets are applied."""
+                   bed_width=256.0, bed_height=256.0, home=True,
+                   min_line_length=DEFAULT_MIN_LINE_LENGTH):
+    """Return G-code text; scale multiplies the uniform fit, then offsets are applied.
+
+    Lines shorter than min_line_length millimetres after scaling are omitted.
+    """
     pen_up, pen_down, travel_feed, draw_feed, z_feed = _movement_settings(
         pen_up, pen_down, travel_feed, draw_feed, z_feed)
     moved, effective_scale = _prepare_segments(segments, scale, offset_x, offset_y,
-                                               center, bed_width, bed_height)
+                                               center, bed_width, bed_height, min_line_length)
     lines = [
         "; Pen plotter G-code for Bambu A1 - no extrusion or heating",
         f"; scale={effective_scale:g}; fit factor={float(scale):g}; pen up={pen_up:g} mm; pen down={pen_down:g} mm",
@@ -416,6 +436,8 @@ def main(argv=None):
                         help="center the fitted drawing on the bed before applying offsets")
     parser.add_argument("--bed-width", type=float, default=256.0, help="available X size in mm (default: 256)")
     parser.add_argument("--bed-height", type=float, default=256.0, help="available Y size in mm (default: 256)")
+    parser.add_argument("--min-line-length", type=float, default=DEFAULT_MIN_LINE_LENGTH,
+                        help="omit lines shorter than this length in scaled mm (default: 0.2; 0 disables)")
     parser.add_argument("--no-home", action="store_true", help="omit G28 when a printer start template already homes the axes")
     options = parser.parse_args(argv)
     if options.scale_factor is not None and options.scale is not None:
@@ -439,7 +461,8 @@ def main(argv=None):
                         travel_feed=options.travel_feed, draw_feed=options.draw_feed,
                         z_feed=options.z_feed, offset_x=options.offset_x,
                         offset_y=options.offset_y, center=options.center,
-                        bed_width=options.bed_width, bed_height=options.bed_height)
+                        bed_width=options.bed_width, bed_height=options.bed_height,
+                        min_line_length=options.min_line_length)
         gcode = generate_gcode(data, scale, home=not options.no_home, **settings)
         estimate = estimate_print_time(data, scale, **settings)
         if options.output == "-":

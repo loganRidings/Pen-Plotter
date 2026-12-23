@@ -43,6 +43,48 @@ class GCodeScalingTests(unittest.TestCase):
         self.assertEqual(seconds, 46)
         self.assertTrue(math.isfinite(seconds))
 
+    def test_omits_short_scaled_lines_but_keeps_exact_and_diagonal_lengths(self):
+        segments = [(0, 0, 10, 0), (1, 1, 1.199, 1),
+                    (2, 1, 2.2, 1), (3, 1, 3.12, 1.16),
+                    (4, 1, 4.119, 1.159), (5, 1, 5.201, 1)]
+        gcode = generate_gcode(segments, bed_width=10, bed_height=10)
+        self.assertEqual(gcode.count('; pen down\n'), 4)
+        self.assertNotIn('G1 X1.199 Y1', gcode)
+        self.assertNotIn('G1 X4.119 Y1.159', gcode)
+        self.assertIn('G0 X2.2 Y1', gcode)
+        self.assertIn('G1 X2 Y1', gcode)
+        self.assertIn('G0 X3.12 Y1.16', gcode)
+        self.assertIn('G1 X3 Y1', gcode)
+        self.assertIn('G0 X5.201 Y1', gcode)
+        self.assertIn('G1 X5 Y1', gcode)
+        self.assertEqual(estimate_print_time(segments, bed_width=10, bed_height=10),
+                         estimate_print_time([segments[i] for i in (0, 2, 3, 5)],
+                                             bed_width=10, bed_height=10))
+
+    def test_filter_uses_effective_scale_and_preserves_the_original_fit(self):
+        segments = [(0, 0, 10, 0), (0, 5, 0.5, 5)]
+        gcode = generate_gcode(segments, scale=0.5, bed_width=10, bed_height=10)
+        self.assertIn('scale=0.5; fit factor=0.5', gcode)
+        self.assertEqual(gcode.count('; pen down\n'), 2)
+        gcode = generate_gcode(segments, scale=0.2, bed_width=10, bed_height=10)
+        self.assertIn('scale=0.2; fit factor=0.2', gcode)
+        self.assertEqual(gcode.count('; pen down\n'), 1)
+        self.assertIn('G1 X2 Y0', gcode)
+        gcode = generate_gcode(segments, scale=0.2, bed_width=10, bed_height=10,
+                               min_line_length=0)
+        self.assertEqual(gcode.count('; pen down\n'), 2)
+        gcode = generate_gcode(segments, bed_width=10, bed_height=10,
+                               min_line_length=1)
+        self.assertEqual(gcode.count('; pen down\n'), 1)
+
+    def test_all_short_lines_report_no_drawable_segments(self):
+        with self.assertRaisesRegex(ValueError, 'no line segments at least 0.2 mm to plot'):
+            generate_gcode([(0, 0, 0.1, 0)], bed_width=0.1, bed_height=10)
+        with self.assertRaisesRegex(ValueError, 'no non-zero line segments to plot'):
+            generate_gcode([(0, 0, 0, 0)])
+        with self.assertRaisesRegex(ValueError, 'minimum line length must be non-negative'):
+            generate_gcode([(0, 0, 1, 0)], min_line_length=-1)
+
     def test_cli_prints_estimate_to_terminal_or_stderr_for_stdout_gcode(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'drawing.csv'
@@ -61,6 +103,23 @@ class GCodeScalingTests(unittest.TestCase):
             self.assertIn('G90', stdout.getvalue())
             self.assertNotIn('Estimated print time', stdout.getvalue())
             self.assertIn('Estimated print time: 00:', stderr.getvalue())
+
+    def test_cli_filters_short_lines_and_accepts_custom_threshold(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'drawing.csv'
+            source.write_text('0,0,10,0\n0,1,0.3,1\n', encoding='utf-8')
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                self.assertEqual(main(['--input', str(source), '--output', '-',
+                                       '--bed-width', '10', '--bed-height', '10']), 0)
+            self.assertEqual(stdout.getvalue().count('; pen down\n'), 2)
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                self.assertEqual(main(['--input', str(source), '--output', '-',
+                                       '--bed-width', '10', '--bed-height', '10',
+                                       '--min-line-length', '0.5']), 0)
+            self.assertEqual(stdout.getvalue().count('; pen down\n'), 1)
+            self.assertNotIn('G1 X0.3 Y1', stdout.getvalue())
 
 
 if __name__ == '__main__':

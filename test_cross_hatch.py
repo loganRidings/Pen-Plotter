@@ -1,7 +1,7 @@
 import math
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -42,6 +42,58 @@ class HatchSegmentsTests(unittest.TestCase):
                 plot.assert_not_called()
             self.assertTrue(stdout.getvalue().strip())
             self.assertTrue(all(len(row.split(',')) == 4 for row in stdout.getvalue().splitlines()))
+
+    def test_cli_reports_spacing_for_both_angles_without_changing_stdout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'input.png'
+            Image.new('L', (8, 16), 0).save(source)
+            stdout, stderr = StringIO(), StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                self.assertEqual(main([str(source), '--no-plot', '--cell-size', '4',
+                                       '--levels', '4', '--angle1', '0', '--angle2', '45']), 0)
+            self.assertTrue(stdout.getvalue().strip())
+            self.assertTrue(all(len(row.split(',')) == 4 for row in stdout.getvalue().splitlines()))
+            self.assertEqual(stderr.getvalue().strip(),
+                             'Line spacing at 256 mm on the longest image edge: '
+                             'angle1=0: 32.000 mm; angle2=45: 45.255 mm')
+
+    def test_cli_spacing_uses_longest_edge_and_observed_level(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'input.png'
+            Image.new('L', (16, 8), 127).save(source)
+            stderr = StringIO()
+            with redirect_stderr(stderr):
+                self.assertEqual(main([str(source), '--output', str(Path(directory) / 'drawing.csv'),
+                                       '--cell-size', '4', '--levels', '4',
+                                       '--angle1', '45', '--angle2', '135']), 0)
+            self.assertEqual(stderr.getvalue().strip(),
+                             'Line spacing at 256 mm on the longest image edge: '
+                             'angle1=45: 90.510 mm; angle2=135: 90.510 mm')
+
+    def test_cli_spacing_uses_the_densest_direction_for_odd_levels(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'input.png'
+            output = Path(directory) / 'drawing.csv'
+            Image.new('L', (16, 8), 64).save(source)
+            stderr = StringIO()
+            with redirect_stderr(stderr):
+                self.assertEqual(main([str(source), '--output', str(output), '--cell-size', '4',
+                                       '--levels', '4', '--angle1', '0', '--angle2', '90']), 0)
+            self.assertEqual(stderr.getvalue().strip(),
+                             'Line spacing at 256 mm on the longest image edge: '
+                             'angle1=0: 32.000 mm; angle2=90: 32.000 mm')
+
+    def test_cli_reports_no_spacing_for_a_white_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'input.png'
+            Image.new('L', (8, 8), 255).save(source)
+            stdout, stderr = StringIO(), StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                self.assertEqual(main([str(source), '--output', '-']), 0)
+            self.assertEqual(stdout.getvalue(), '')
+            self.assertEqual(stderr.getvalue().strip(),
+                             'Line spacing at 256 mm on the longest image edge: '
+                             'N/A (no hatch lines; image is white)')
 
     def test_cli_saves_preview_without_showing_it(self):
         with tempfile.TemporaryDirectory() as directory:

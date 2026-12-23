@@ -9,11 +9,14 @@ This project converts images into cross-hatched line segments and then writes pe
 1. **`cross_hatch.py`** - Convert an image to grayscale, sample it into cells, and generate hatch segments.
 2. **`cross_hatch_to_gcode.py`** - Read those segments and write pen-up/pen-down G-code directly.
 
+Use **`visualize_gcode.py`** to inspect the XY toolhead path in the generated G-code.
+
 ## Project Structure
 
 ```
 ├── cross_hatch.py              # Image sampling and cross-hatch segment generation
 ├── cross_hatch_to_gcode.py     # Segment-to-G-code conversion
+├── visualize_gcode.py          # XY toolhead path visualization
 ├── calibrate_line_spacing.py   # Optional pen-spacing calibration
 └── README.md
 ```
@@ -62,6 +65,8 @@ python cross_hatch.py photo.png --output drawing.csv --plot-output preview.png
 
 The CSV contains one `x1,y1,x2,y2` row per continuous segment, without a header. Coordinates are in source-image pixels. With no output, the script shows a preview by default; with an output, it runs without opening a window unless `--plot` is passed. `--no-plot` suppresses the preview and writes CSV to stdout if no `--output` is given. Use `--output -` explicitly for stdout, or `--plot-output preview.png` to save a preview without opening a window. `--input` (or `-i`) is an alternative to the positional image path.
 
+The CLI also prints the perpendicular line spacing for each hatch direction to stderr, assuming the image's longest edge is 256 mm. It uses the darkest level actually observed; for a fully white image it reports that there is no hatch spacing. The CSV and preview are unchanged. The spacing is for parallel lines in a single direction at the densest pattern; the two directions can cross, and the second direction is only drawn at darker levels.
+
 Parameters to adjust:
 
 - `--cell-size 4` (or `-c`): Size of the shading cells in pixels; smaller values retain finer detail, while larger values produce coarser hatching.
@@ -92,10 +97,23 @@ python cross_hatch_to_gcode.py --input drawing.csv --scale 0.5 --center \
 | `--bed-width`, `--bed-height` | Available bed size in mm; defaults are `256` by `256`. Out-of-bounds endpoints are rejected. |
 | `--pen-up`, `--pen-down` | Z travel/drawing heights in mm; defaults are `4` and `1`. Calibrate these for your mount. |
 | `--travel-feed`, `--draw-feed`, `--z-feed` | XY travel, XY drawing and Z move rates in mm/min; defaults are `6000`, `1800` and `600`. |
+| `--min-line-length` | Omits lines shorter than this many millimetres after scaling; default `0.2`. Use `0` to keep all non-zero lines. |
 | `--no-home` | Omits `G28` when a separate printer start template already homes the axes. |
 | `--output -` | Writes G-code to standard output instead of a file. |
 
-The converter translates the drawing's minimum X and Y to the bed origin unless `--center` is used; it does not flip Y. If the drawing should be mirrored vertically relative to the source image, transform the segment Y coordinates before exporting. The generated file uses absolute XYZ moves in millimetres and lifts the pen between segments; it does not include extrusion or heating commands. The time estimate includes XY travel/drawing and Z pen moves, assuming a starting position of `(0, 0, 0)`; it excludes homing, acceleration and printer overhead. With `--output -`, G-code stays on stdout and the estimate is printed to stderr. Review the file in Bambu Studio and verify clearance and pen contact before running it on the printer.
+The converter translates the drawing's minimum X and Y to the bed origin unless `--center` is used; it does not flip Y. The fit is based on all non-zero input segments, even if short lines are subsequently omitted; if no lines meet the minimum, the converter reports an error. If the drawing should be mirrored vertically relative to the source image, transform the segment Y coordinates before exporting. The generated file uses absolute XYZ moves in millimetres and lifts the pen between segments; it does not include extrusion or heating commands. The time estimate includes XY travel/drawing and Z pen moves, assuming a starting position of `(0, 0, 0)`; it excludes homing, acceleration and printer overhead. With `--output -`, G-code stays on stdout and the estimate is printed to stderr. Review the file in Bambu Studio and verify clearance and pen contact before running it on the printer.
+
+### Step 3: Visualize the XY toolhead path
+
+```bash
+python visualize_gcode.py
+python visualize_gcode.py drawing.gcode --output toolhead_path.png
+python visualize_gcode.py --input drawing.gcode --output toolhead_path.png --plot
+```
+
+With no input, the script reads `drawing.gcode` next to the script. It opens an interactive plot unless `--output` is given; `--plot` opens it as well when saving. The plot shows drawing moves in dark lines, pen-up travel in orange, and the start and end in green and red. Use `--hide-travel` to inspect only drawing moves. The default bed outline is 256 x 256 mm; change it with `--bed-width` and `--bed-height`, or hide it with `--no-bed`. The script also prints drawing and travel distances in millimetres.
+
+The visualizer follows G0/G1 linear moves, G90/G91 absolute/relative positioning, G20/G21 inch/millimetre units, G92 coordinate resets and G28 homing. Homing is shown as a straight travel segment if XY changes; the actual homing route may differ. It uses explicit pen heights in comments or `--pen-up`/`--pen-down` (provide both, in mm), otherwise it infers them from distinct Z-only moves when possible. Without known pen heights, G0 is treated as travel and G1 as drawing. Arc moves (G2/G3) are reported as unsupported rather than silently skipped. The visualization is not a printer simulator; verify clearance and bed geometry before running G-code.
 
 ## Hardware Setup
 
@@ -173,6 +191,7 @@ Mount a pen to your A1's toolhead. Common options:
 - **`drawing.csv`**: One `x1,y1,x2,y2` row per hatch segment, written by `save_hatch_segments()`.
 - **`drawing.gcode`**: Standard RepRap/Bambu G-code written by `cross_hatch_to_gcode.py`, with explicit pen-up and pen-down moves.
 - **Preview**: `plot_hatch_segments()` displays the segments; it does not save a PNG.
+- **Toolhead path**: `visualize_gcode.py` displays or saves a plot of XY travel and drawing moves from G-code.
 
 ## Example G-Code Preview
 

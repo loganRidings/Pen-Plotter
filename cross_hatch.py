@@ -75,6 +75,15 @@ def plot_levels(levels):
     plt.axis('off')
     plt.show()
 
+def hatch_line_count(max_level):
+    """Return the number of parallel lines in the densest hatch direction."""
+    return (max_level + 1) // 2
+
+def hatch_spacing(cell_size, max_lines, angle):
+    """Return the perpendicular spacing in pixels for a hatch direction."""
+    radians = math.radians(angle)
+    return cell_size * (abs(math.sin(radians)) + abs(math.cos(radians))) / max_lines
+
 def generate_hatch_segments(levels, angle1, angle2, cell_size=None, image_size=None):
     """
     Yield hatch line segments, with a second direction for darker levels.
@@ -116,7 +125,7 @@ def generate_hatch_segments(levels, angle1, angle2, cell_size=None, image_size=N
     max_level = max(level for _, _, level in cells)
     if max_level < 1:
         return
-    max_lines = (max_level + 1) // 2
+    max_lines = hatch_line_count(max_level)
     line_order = [0]
     while len(line_order) < max_lines:
         ordered = sorted(line_order)
@@ -143,8 +152,7 @@ def generate_hatch_segments(levels, angle1, angle2, cell_size=None, image_size=N
             radians = math.radians(angle)
             direction = (math.cos(radians), math.sin(radians))
             normal = (-direction[1], direction[0])
-            projection = abs(normal[0]) + abs(normal[1])
-            spacing = cell_size * projection / max_lines
+            spacing = hatch_spacing(cell_size, max_lines, angle)
             offsets = (normal[0] * x + normal[1] * y,
                        normal[0] * right + normal[1] * y,
                        normal[0] * x + normal[1] * bottom,
@@ -263,7 +271,19 @@ def main(argv=None):
     try:
         gray = convert_grayscale(image_path)
         cells = generate_cells(np.array(gray), args.cell_size)
-        levels = generate_levels(cells, args.levels)
+        levels = list(generate_levels(cells, args.levels))
+        max_lines = hatch_line_count(max(level for _, _, level in levels))
+        prefix = "Line spacing at 256 mm on the longest image edge"
+        if max_lines:
+            scale = 256 / max(gray.size)
+            spacings = []
+            for name, angle in (("angle1", args.angle1), ("angle2", args.angle2)):
+                spacing = hatch_spacing(args.cell_size, max_lines, angle) * scale
+                value = f"{spacing:.3f}" if spacing >= 0.001 else f"{spacing:.3g}"
+                spacings.append(f"{name}={angle:g}: {value} mm")
+            print(f"{prefix}: {'; '.join(spacings)}", file=sys.stderr)
+        else:
+            print(f"{prefix}: N/A (no hatch lines; image is white)", file=sys.stderr)
         segments = list(generate_hatch_segments(levels, args.angle1, args.angle2,
                                                 cell_size=args.cell_size, image_size=gray.size))
         if output is not None:
